@@ -524,6 +524,14 @@ const plain=h=>{const t=document.createElement('template');t.innerHTML=clean(h).
 /* Guardado en vivo */
 const tm={},busy={},dirty={};
 function setSv(t){const e=$('#sv');if(e)e.textContent=t}
+let lastDbError='',lastDbErrorAt=0;
+function showDbError(error){
+  setSv('Sin sincronizar');
+  const message=error&&error.code==='PGRST205'
+    ?'Falta la tabla strategy_plan_data. Ejecutá supabase/setup.sql en el SQL Editor de Supabase.'
+    :`Error de Supabase${error&&error.code?` (${error.code})`:''}: ${error&&error.message?error.message:'No se pudo completar la operación.'}`;
+  if(message!==lastDbError||Date.now()-lastDbErrorAt>4000){toast(message);lastDbError=message;lastDbErrorAt=Date.now()}
+}
 function canvasConfig(){return{companyName,canvasTitle}}
 function renderCanvasBrand(updateFields=true){
   const company=companyName.trim()||DEFAULT_COMPANY,title=canvasTitle.trim()||DEFAULT_CANVAS_TITLE;
@@ -554,7 +562,7 @@ async function flushCanvasConfig(){
     if(JSON.stringify(saved)===JSON.stringify(canvasConfig())){
       localCanvasConfigDirty=false;st.set(LOCAL_CANVAS_CONFIG_DIRTY,'0');setSv('Guardado ✓');
     }else configQueued=true;
-  }catch(e){setSv('Sin sincronizar');toast('No se pudieron sincronizar los datos de la empresa.')}
+  }catch(e){showDbError(e)}
   configBusy=false;
   if(configQueued){configQueued=false;flushCanvasConfig()}
 }
@@ -582,7 +590,7 @@ async function flush(i){
     if(db)await db.doc('steps/s'+i).set(stepRecord(i));
     setSv('Guardado ✓');localPlanDirty=false;
   }
-  catch(e){setSv('Sin sincronizar');toast('No se pudo sincronizar el plan compartido.')}
+  catch(e){showDbError(e)}
   busy[i]=false;if(dirty[i]){dirty[i]=false;flush(i)}
 }
 
@@ -1040,11 +1048,11 @@ async function connect(){
   }catch(e){}
   db.doc('config/plan').onSnapshot(s=>{
     if(s.exists)applyCanvasConfig(s.data());
-    else db.doc('config/plan').set(canvasConfig()).catch(()=>{setSv('Sin sincronizar');toast('No se pudo sincronizar la configuración del plan.')});
-  },()=>{netOk=false});
+    else db.doc('config/plan').set(canvasConfig()).catch(showDbError);
+  },error=>{netOk=false;showDbError(error)});
   if(localCanvasConfigDirty)flushCanvasConfig();
   const to=setTimeout(()=>{if(!netOk)$('#cn').textContent='Sin respuesta; puede estar desactualizado'},10000);
-  db.doc('config/auth').onSnapshot(s=>{if(s.exists&&s.data()&&typeof s.data().ph==='string')ph=s.data().ph},()=>{});
+  db.doc('config/auth').onSnapshot(s=>{if(s.exists&&s.data()&&typeof s.data().ph==='string')ph=s.data().ph},showDbError);
   let syncingLocalPlan=false;
   db.collection('steps').onSnapshot(snap=>{
     if(!snap.metadata.fromCache)netOk=true;
@@ -1053,7 +1061,7 @@ async function connect(){
         syncingLocalPlan=true;
         Promise.all(steps.map((s,i)=>db.doc('steps/s'+i).set(stepRecord(i))))
           .then(()=>{localPlanDirty=false})
-          .catch(()=>{setSv('Sin sincronizar');toast('No se pudo sincronizar el plan compartido.')})
+          .catch(showDbError)
           .finally(()=>{syncingLocalPlan=false});
       }
       return;
@@ -1063,7 +1071,7 @@ async function connect(){
     if(missingSteps.length&&!syncingLocalPlan){
       syncingLocalPlan=true;
       Promise.all(missingSteps.map(i=>db.doc('steps/s'+i).set(stepRecord(i))))
-        .catch(()=>{setSv('Sin sincronizar');toast('No se pudo completar la sincronización del plan.')})
+        .catch(showDbError)
         .finally(()=>{syncingLocalPlan=false});
     }
     let touched=false,curChanged=false;
@@ -1074,7 +1082,7 @@ async function connect(){
         charts:normalizeCharts(x.charts||DEF[i].charts)};
       if(JSON.stringify(s)!==JSON.stringify(steps[i])){steps[i]=s;touched=true;if(i===cur)curChanged=true}});
     if(touched){paintNodes();if(curChanged&&!(admin&&document.activeElement&&document.activeElement.closest&&document.activeElement.closest('#panel')))panel()}
-  },()=>{netOk=false});
+  },error=>{netOk=false;showDbError(error)});
   db.collection('comments').onSnapshot(snap=>{
     if(!snap.metadata.fromCache){netOk=true;clearTimeout(to)}
     const remote=snap.docs.map(d=>{const x=d.data()||{};return{id:d.id,a:String(x.a||'Anónimo'),u:x.u||null,l:['n','r','y','g'].includes(x.l)?x.l:'n',t:String(x.t||''),s:Number.isInteger(x.s)?x.s:-1,ts:Number(x.ts)||0}});
@@ -1084,7 +1092,7 @@ async function connect(){
     coms=[...byId.values()];
     try{st.set(LOCAL_COMMENTS,JSON.stringify(coms))}catch(e){}
     onComs();
-  },()=>{netOk=false;renderComs()});
+  },error=>{netOk=false;renderComs();showDbError(error)});
   if(myId){try{const r=await db.doc('data/users/'+myId+'/readstate').get();if(r.exists){const v=Number(r.data().ts)||0;if(v>lastRead){lastRead=v;st.set('ls.read',String(v));paintDot()}}}catch(e){}}
   ct.oninput();
 }
