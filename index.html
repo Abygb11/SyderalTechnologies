@@ -459,11 +459,15 @@ const N=DEF.length;
 const DEF_PH='c41bd439629e215faf737789a4b50ae1135b6f16eaefac2b1419f022f3b9829f';
 const DEFAULT_COMPANY='Distribuidora La Sabana',DEFAULT_CANVAS_TITLE='Lean Canvas';
 let steps=DEF.map(s=>{const step=JSON.parse(JSON.stringify(s));if(!Array.isArray(step.stats))step.stats=[];step.charts=[];return step});
-const LOCAL_PLAN='ls.leanCanvas.plan';
-let localPlanDirty=false;
+const LOCAL_PLAN='ls.leanCanvas.plan',LOCAL_PENDING_STEPS='ls.leanCanvas.pendingSteps';
+const LOCAL_SUPABASE_MIGRATION='meta/local-storage-migration-v1';
+const readLocalArray=key=>{try{const value=JSON.parse(st.get(key)||'[]');return Array.isArray(value)?value:[]}catch(e){return[]}};
+const pendingSteps=new Set(readLocalArray(LOCAL_PENDING_STEPS).filter(i=>Number.isInteger(i)&&i>=0&&i<N));
+let hasLocalPlan=false;
 try{
   const saved=JSON.parse(st.get(LOCAL_PLAN)||'null');
   if(Array.isArray(saved)&&saved.length===N){
+    hasLocalPlan=true;
     steps=DEF.map((d,i)=>{
       const s=saved[i]&&typeof saved[i]==='object'?saved[i]:{};
       const cleanStep={
@@ -483,18 +487,21 @@ const LV={n:'Nota',r:'Peligro',y:'Precaución',g:'Listo'};
 let name=st.get('ls.name')||'',cur=0,admin=false,db=null,user=null,dlCap=null,myId=null,ph=DEF_PH;
 const LOCAL_CANVAS_CONFIG='ls.leanCanvas.config',LOCAL_CANVAS_CONFIG_DIRTY='ls.leanCanvas.configDirty';
 let companyName=DEFAULT_COMPANY,canvasTitle=DEFAULT_CANVAS_TITLE,localCanvasConfigDirty=st.get(LOCAL_CANVAS_CONFIG_DIRTY)==='1';
+let hasLocalCanvasConfig=false;
 try{
   const saved=JSON.parse(st.get(LOCAL_CANVAS_CONFIG)||'null');
   if(saved&&typeof saved==='object'){
+    hasLocalCanvasConfig=true;
     companyName=String(saved.companyName||DEFAULT_COMPANY);
     canvasTitle=String(saved.canvasTitle||DEFAULT_CANVAS_TITLE);
   }
 }catch(e){}
-const LOCAL_COMMENTS='ls.leanCanvas.comments';
-let coms=[];
+const LOCAL_COMMENTS='ls.leanCanvas.comments',LOCAL_PENDING_COMMENTS='ls.leanCanvas.pendingComments';
+const pendingComments=new Set(readLocalArray(LOCAL_PENDING_COMMENTS).filter(id=>typeof id==='string'));
+let coms=[],hasLocalComments=false;
 try{
   const saved=JSON.parse(st.get(LOCAL_COMMENTS)||'[]');
-  if(Array.isArray(saved))coms=saved.map(x=>({
+  if(Array.isArray(saved)){hasLocalComments=saved.length>0;coms=saved.map(x=>({
     id:String(x.id||''),
     a:String(x.a||'Anónimo'),
     u:x.u||null,
@@ -502,7 +509,7 @@ try{
     t:String(x.t||''),
     s:Number.isInteger(x.s)?x.s:-1,
     ts:Number(x.ts)||0
-  })).filter(c=>c.id&&c.t);
+  })).filter(c=>c.id&&c.t)}
 }catch(e){}
 let drawerOpen=false,lastRead=Number(st.get('ls.read')||0),netOk=false,rg=null;
 
@@ -525,11 +532,12 @@ const plain=h=>{const t=document.createElement('template');t.innerHTML=clean(h).
 const tm={},busy={},dirty={};
 function setSv(t){const e=$('#sv');if(e)e.textContent=t}
 let lastDbError='',lastDbErrorAt=0;
-function showDbError(error){
+function showDbError(error,context=''){
   setSv('Sin sincronizar');
-  const message=error&&error.code==='PGRST205'
+  const detail=error&&error.code==='PGRST205'
     ?'Falta la tabla strategy_plan_data. Ejecutá supabase/setup.sql en el SQL Editor de Supabase.'
     :`Error de Supabase${error&&error.code?` (${error.code})`:''}: ${error&&error.message?error.message:'No se pudo completar la operación.'}`;
+  const message=`${context}${context?' ':''}${detail}`;
   if(message!==lastDbError||Date.now()-lastDbErrorAt>4000){toast(message);lastDbError=message;lastDbErrorAt=Date.now()}
 }
 function canvasConfig(){return{companyName,canvasTitle}}
@@ -577,21 +585,33 @@ function stepRecord(i){
   const s=steps[i];
   return{i,t:s.t,q:s.q,items:s.items.map(clean),stats:s.stats||[],charts:s.charts||[]};
 }
+function persistPendingSteps(){st.set(LOCAL_PENDING_STEPS,JSON.stringify([...pendingSteps]))}
 function saveStep(i){
-  try{st.set(LOCAL_PLAN,JSON.stringify(steps));localPlanDirty=true}catch(e){}
+  try{
+    st.set(LOCAL_PLAN,JSON.stringify(steps));
+    pendingSteps.add(i);persistPendingSteps();
+  }catch(e){}
   if(!db){setSv('Sin conexión');return}
   clearTimeout(tm[i]);setSv('Guardando…');tm[i]=setTimeout(()=>flush(i),700);
 }
 async function flush(i){
+  if(!db)return;
   if(busy[i]){dirty[i]=true;return}
   busy[i]=true;
+  let saved=false;
   try{
-    st.set(LOCAL_PLAN,JSON.stringify(steps));
-    if(db)await db.doc('steps/s'+i).set(stepRecord(i));
-    setSv('Guardado ✓');localPlanDirty=false;
+    do{
+      dirty[i]=false;
+      const record=stepRecord(i);
+      await db.doc('steps/s'+i).set(record);
+      if(JSON.stringify(record)!==JSON.stringify(stepRecord(i)))dirty[i]=true;
+    }while(dirty[i]);
+    pendingSteps.delete(i);persistPendingSteps();saved=true;setSv('Guardado ✓');
   }
   catch(e){showDbError(e)}
-  busy[i]=false;if(dirty[i]){dirty[i]=false;flush(i)}
+  busy[i]=false;
+  if(!saved)dirty[i]=false;
+  else if(dirty[i]){dirty[i]=false;flush(i)}
 }
 
 /* ---------- Mapa orbital de izquierda a derecha ---------- */
@@ -869,8 +889,9 @@ $('#dClose').onclick=closeDrawer;
 $('#cl').addEventListener('click',e=>{
   const d=e.target.dataset.cd;if(!d)return;
   coms=coms.filter(c=>c.id!==d);
+  pendingComments.delete(d);persistPendingComments();
   try{st.set(LOCAL_COMMENTS,JSON.stringify(coms))}catch(e){}
-  if(db)db.doc('comments/'+d).delete().catch(()=>toast('El comentario se quitó localmente, pero no pudo sincronizarse.'));
+  if(db)db.doc('comments/'+d).delete().catch(error=>showDbError(error,'El comentario se quitó localmente;'));
   onComs();
 });
 $('#as').addEventListener('click',e=>{if(e.target.id==='chn'){$('#gate').hidden=false;$('#gn').value=name;$('#gn').focus()}});
@@ -882,12 +903,15 @@ $('#cf').onsubmit=async e=>{
   const id='c'+Date.now().toString(36)+Math.random().toString(36).slice(2,6);
   const o={id,a:name||'Anónimo',u:myId||null,l:document.querySelector('input[name=lv]:checked').value,t,s:cur,ts:Date.now()};
   coms=coms.concat(o);
+  pendingComments.add(id);persistPendingComments();
   try{st.set(LOCAL_COMMENTS,JSON.stringify(coms))}catch(e){}
   ct.value='';ct.oninput();onComs();
   $('#cb').disabled=true;
   if(db){
-    try{await db.doc('comments/'+id).set(o);markRead();toast('Comentario enviado ✓')}
-    catch(err){toast('Comentario añadido, pero no pudo sincronizarse.')}
+    try{
+      await db.doc('comments/'+id).set(o);
+      pendingComments.delete(id);persistPendingComments();markRead();toast('Comentario enviado ✓');
+    }catch(err){showDbError(err,'El comentario quedó guardado localmente;')}
   }else{
     toast('Comentario añadido.');
   }
@@ -1031,6 +1055,45 @@ addEventListener('resize',onResize);
 if(window.ResizeObserver)new ResizeObserver(()=>{measure()}).observe(stage);
 
 /* ---------- Conexión con el plan compartido ---------- */
+function persistPendingComments(){st.set(LOCAL_PENDING_COMMENTS,JSON.stringify([...pendingComments]))}
+async function syncPendingSteps(){
+  await Promise.all([...pendingSteps].map(async i=>{
+    clearTimeout(tm[i]);await flush(i);
+  }));
+}
+async function syncPendingComments(){
+  await Promise.all([...pendingComments].map(async id=>{
+    const comment=coms.find(c=>c.id===id);
+    if(!comment){pendingComments.delete(id);return}
+    try{
+      await db.doc('comments/'+id).set(comment);
+      pendingComments.delete(id);
+    }catch(error){showDbError(error)}
+  }));
+  persistPendingComments();
+}
+async function migrateLocalStorageToSupabase(){
+  const migration=await db.doc(LOCAL_SUPABASE_MIGRATION).get();
+  const migrationData=migration.exists?migration.data()||{}:{};
+  const completed={...(migrationData.completed||{})};
+  const imported=[];
+  if(!completed.steps&&(hasLocalPlan||pendingSteps.size)){
+    await Promise.all(steps.map((step,i)=>db.doc('steps/s'+i).set(stepRecord(i))));
+    completed.steps=true;imported.push('steps');
+    pendingSteps.clear();persistPendingSteps();
+  }
+  if(!completed.config&&(hasLocalCanvasConfig||localCanvasConfigDirty)){
+    await db.doc('config/plan').set(canvasConfig());
+    completed.config=true;imported.push('config');
+    localCanvasConfigDirty=false;st.set(LOCAL_CANVAS_CONFIG_DIRTY,'0');
+  }
+  if(!completed.comments&&(hasLocalComments||pendingComments.size)){
+    await Promise.all(coms.map(comment=>db.doc('comments/'+comment.id).set(comment)));
+    completed.comments=true;imported.push('comments');
+    pendingComments.clear();persistPendingComments();
+  }
+  if(imported.length)await db.doc(LOCAL_SUPABASE_MIGRATION).set({completed,completedAt:Date.now(),imported});
+}
 async function connect(){
   const host=window.claude;
   if(host&&typeof host.use==='function'){
@@ -1041,11 +1104,10 @@ async function connect(){
   if(user){try{const me=await user.me();myId=me.id||null;if(me.name&&!name&&!$('#gn').value){$('#gn').value=me.name;$('#gb').disabled=false}}catch(e){}}
   if(!db){setSv('Sin conexión');renderComs();return}
   try{
-    const pending=JSON.parse(st.get(LOCAL_COMMENTS)||'[]');
-    if(Array.isArray(pending)){
-      await Promise.all(pending.filter(c=>c&&c.id&&c.t).map(c=>db.doc('comments/'+c.id).set(c).catch(()=>null)));
-    }
-  }catch(e){}
+    await migrateLocalStorageToSupabase();
+    await syncPendingSteps();
+    await syncPendingComments();
+  }catch(error){showDbError(error);renderComs();return}
   db.doc('config/plan').onSnapshot(s=>{
     if(s.exists)applyCanvasConfig(s.data());
     else db.doc('config/plan').set(canvasConfig()).catch(showDbError);
@@ -1053,42 +1115,32 @@ async function connect(){
   if(localCanvasConfigDirty)flushCanvasConfig();
   const to=setTimeout(()=>{if(!netOk)$('#cn').textContent='Sin respuesta; puede estar desactualizado'},10000);
   db.doc('config/auth').onSnapshot(s=>{if(s.exists&&s.data()&&typeof s.data().ph==='string')ph=s.data().ph},showDbError);
-  let syncingLocalPlan=false;
+  let seedingMissingSteps=false;
   db.collection('steps').onSnapshot(snap=>{
     if(!snap.metadata.fromCache)netOk=true;
-    if(localPlanDirty){
-      if(!syncingLocalPlan){
-        syncingLocalPlan=true;
-        Promise.all(steps.map((s,i)=>db.doc('steps/s'+i).set(stepRecord(i))))
-          .then(()=>{localPlanDirty=false})
-          .catch(showDbError)
-          .finally(()=>{syncingLocalPlan=false});
-      }
-      return;
-    }
     const remoteIds=new Set(snap.docs.map(d=>d.id));
-    const missingSteps=steps.map((s,i)=>i).filter(i=>!remoteIds.has('s'+i));
-    if(missingSteps.length&&!syncingLocalPlan){
-      syncingLocalPlan=true;
+    const missingSteps=steps.map((s,i)=>i).filter(i=>!remoteIds.has('s'+i)&&!pendingSteps.has(i));
+    if(missingSteps.length&&!seedingMissingSteps){
+      seedingMissingSteps=true;
       Promise.all(missingSteps.map(i=>db.doc('steps/s'+i).set(stepRecord(i))))
         .catch(showDbError)
-        .finally(()=>{syncingLocalPlan=false});
+        .finally(()=>{seedingMissingSteps=false});
     }
     let touched=false,curChanged=false;
     snap.docs.forEach(d=>{const x=d.data();if(!x)return;const i=+String(d.id).replace('s','');if(!(i>=0&&i<N))return;
+      if(pendingSteps.has(i))return;
       const savedStats=Array.isArray(x.stats)?x.stats:(Array.isArray(x.stat)?[x.stat]:DEF[i].stats||[]);
       const s={t:String(x.t||DEF[i].t),q:String(x.q||DEF[i].q),items:Array.isArray(x.items)?x.items.map(String):DEF[i].items.slice(),
         stats:savedStats.map(m=>Array.isArray(m)?{label:String(m[0]||''),value:String(m[1]||'')}:{label:String(m&&m.label||''),value:String(m&&m.value||'')}),
         charts:normalizeCharts(x.charts||DEF[i].charts)};
       if(JSON.stringify(s)!==JSON.stringify(steps[i])){steps[i]=s;touched=true;if(i===cur)curChanged=true}});
-    if(touched){paintNodes();if(curChanged&&!(admin&&document.activeElement&&document.activeElement.closest&&document.activeElement.closest('#panel')))panel()}
+    if(touched){try{st.set(LOCAL_PLAN,JSON.stringify(steps))}catch(e){}paintNodes();if(curChanged)panel()}
   },error=>{netOk=false;showDbError(error)});
   db.collection('comments').onSnapshot(snap=>{
     if(!snap.metadata.fromCache){netOk=true;clearTimeout(to)}
     const remote=snap.docs.map(d=>{const x=d.data()||{};return{id:d.id,a:String(x.a||'Anónimo'),u:x.u||null,l:['n','r','y','g'].includes(x.l)?x.l:'n',t:String(x.t||''),s:Number.isInteger(x.s)?x.s:-1,ts:Number(x.ts)||0}});
-    const local=JSON.parse(st.get(LOCAL_COMMENTS)||'[]');
     const byId=new Map(remote.map(c=>[c.id,c]));
-    if(Array.isArray(local))local.forEach(c=>{if(c&&c.id&&!byId.has(c.id))byId.set(c.id,c)});
+    pendingComments.forEach(id=>{const comment=coms.find(c=>c.id===id);if(comment&&!byId.has(id))byId.set(id,comment)});
     coms=[...byId.values()];
     try{st.set(LOCAL_COMMENTS,JSON.stringify(coms))}catch(e){}
     onComs();
@@ -1102,6 +1154,11 @@ setHH();paintNodes();panel();navState();renderComs();
 if(name)$('#gate').hidden=true;
 homeView();cam.x=tgt.x;cam.y=tgt.y;cam.s=tgt.s;
 requestAnimationFrame(frame);
+addEventListener('online',()=>{
+  if(!db)return;
+  syncPendingSteps();syncPendingComments();
+  if(localCanvasConfigDirty)flushCanvasConfig();
+});
 connect();
 })();
 </script>
