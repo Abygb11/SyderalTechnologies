@@ -14,7 +14,7 @@ const blobDb={
           if(active)callback({exists:result.exists,data:()=>result.data});
         };
         read().catch(error=>onError?.(error));
-        const timer=setInterval(()=>read().catch(error=>onError?.(error)),5000);
+        const timer=setInterval(()=>read().catch(error=>onError?.(error)),10000);
         return()=>{active=false;clearInterval(timer)};
       }
     };
@@ -32,7 +32,7 @@ const blobDb={
           });
         };
         read().catch(error=>onError?.(error));
-        const timer=setInterval(()=>read().catch(error=>onError?.(error)),5000);
+        const timer=setInterval(()=>read().catch(error=>onError?.(error)),10000);
         return()=>{active=false;clearInterval(timer)};
       }
     };
@@ -151,7 +151,7 @@ try{
     });
   }
 }catch(e){}
-let cur=-1,admin=false,db=null,dlCap=null,ph=DEF_PH;
+let cur=-1,admin=false,db=null,dlCap=null;
 const LOCAL_CANVAS_CONFIG='ls.leanCanvas.config',LOCAL_CANVAS_CONFIG_DIRTY='ls.leanCanvas.configDirty';
 let companyName=DEFAULT_COMPANY,canvasTitle=DEFAULT_CANVAS_TITLE,localCanvasConfigDirty=st.get(LOCAL_CANVAS_CONFIG_DIRTY)==='1';
 let hasLocalCanvasConfig=false;
@@ -186,10 +186,8 @@ function setSv(t){const e=$('#sv');if(e)e.textContent=t}
 let lastDbError='',lastDbErrorAt=0;
 function showDbError(error,context=''){
   setSv('Sin sincronizar');
-  const detail=error&&error.code==='PGRST205'
-    ?'Falta la tabla strategy_plan_data. Ejecutá supabase/setup.sql en el SQL Editor de Supabase.'
-    :`Error de Supabase${error&&error.code?` (${error.code})`:''}: ${error&&error.message?error.message:'No se pudo completar la operación.'}`;
-  const message=`${context}${context?' ':''}${detail}`;
+  const detail=error&&error.message?error.message:'No se pudo conectar con Vercel Blob.';
+  const message=(context?context+' ':'')+detail;
   if(message!==lastDbError||Date.now()-lastDbErrorAt>4000){toast(message);lastDbError=message;lastDbErrorAt=Date.now()}
 }
 function canvasConfig(){return{companyName,canvasTitle}}
@@ -509,12 +507,12 @@ $('#canvas-field').addEventListener('blur',e=>{if(!e.target.value.trim()){canvas
 renderCanvasBrand();
 $('#be').onclick=()=>{if(admin){admin=false;adminUI()}else{$('#lock').hidden=false;$('#le').textContent='';$('#lp').value='';$('#lp').focus()}};
 $('#lx').onclick=()=>$('#lock').hidden=true;
-$('#lf').onsubmit=async e=>{e.preventDefault();if(await sha($('#lp').value)===ph){admin=true;$('#lock').hidden=true;adminUI()}else $('#le').textContent='Contraseña incorrecta.'};
+$('#lf').onsubmit=async e=>{e.preventDefault();try{await requestBlobApi({method:'POST',body:JSON.stringify({action:'login',password:$('#lp').value})});admin=true;$('#lock').hidden=true;adminUI()}catch(error){$('#le').textContent=error.message||'Contraseña incorrecta.'}};
 $('#bc').onclick=async()=>{
   const v=$('#np').value;if(v.length<6){$('#am').textContent='Usá al menos 6 caracteres.';return}
   const h=await sha(v);
   if(!db){$('#am').textContent='No se pudo acceder al plan compartido.';return}
-  try{await db.doc('config/auth').set({ph:h,version:AUTH_CONFIG_VERSION});ph=h;$('#np').value='';$('#am').textContent='Contraseña cambiada para todos.'}
+  try{await db.doc('config/auth').set({ph:h,version:AUTH_CONFIG_VERSION});$('#np').value='';$('#am').textContent='Contraseña cambiada para todos.'}
   catch(e){$('#am').textContent='No se pudo cambiar la contraseña.'}
 };
 
@@ -609,6 +607,8 @@ async function connect(){
   }
   db=blobDb;
   try{
+    const auth=await db.doc('config/auth').get();
+    if(!auth.exists)await db.doc('config/auth').set({ph:DEF_PH,version:AUTH_CONFIG_VERSION});
     await resetRemoteDataIfNeeded();
     await migrateLocalStorageToBlob();
     await syncPendingSteps();
@@ -618,15 +618,6 @@ async function connect(){
     else db.doc('config/plan').set(canvasConfig()).catch(showDbError);
   },showDbError);
   if(localCanvasConfigDirty)flushCanvasConfig();
-  db.doc('config/auth').onSnapshot(s=>{
-    const auth=s.exists?s.data():null;
-    if(!auth||auth.version!==AUTH_CONFIG_VERSION||typeof auth.ph!=='string'){
-      ph=DEF_PH;
-      db.doc('config/auth').set({ph:DEF_PH,version:AUTH_CONFIG_VERSION}).catch(showDbError);
-      return;
-    }
-    ph=auth.ph;
-  },showDbError);
   let seedingMissingSteps=false;
   db.collection('steps').onSnapshot(snap=>{
     const remoteIds=new Set(snap.docs.map(d=>d.id));

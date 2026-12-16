@@ -1,5 +1,5 @@
 /* Datos del plan: Informe del Dashboard HOMY (Syderal Technologies, 15/12/2026).
-   Cambiar DATA_VERSION reemplaza los datos guardados (localStorage y Supabase) por estos. */
+   Cambiar DATA_VERSION reemplaza los datos guardados (localStorage y Vercel Blob) por estos. */
 export const DATA_VERSION='homy-informe-2026-12-15';
 export const DEFAULT_COMPANY='HOMY';
 export const DEFAULT_CANVAS_TITLE='Diagnóstico operativo';
