@@ -1,4 +1,7 @@
 import { createClient } from '@supabase/supabase-js';
+import { DEF, DATA_VERSION, DEFAULT_COMPANY, DEFAULT_CANVAS_TITLE, REPORT_META } from './plan-data.js';
+import { buildReportPdf } from './pdf-report.js';
+import { initSimulation, getSimulationSnapshot } from './simulation.js';
 const supabaseUrl=import.meta.env.VITE_SUPABASE_URL;
 const supabaseKey=import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
 const supabase=supabaseUrl&&supabaseKey?createClient(supabaseUrl,supabaseKey):null;
@@ -69,7 +72,8 @@ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 const sha=async s=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s)))].map(b=>b.toString(16).padStart(2,'0')).join('');
 
 const CHART_TITLES={bar:'Gráfico de barras',line:'Gráfico lineal punteado',pie:'Gráfico circular',timeline:'Línea de tiempo'};
-const CHART_COLORS=['#8247E5','#45A3FF','#F59E0B','#10B981','#EF476F','#06B6D4'];
+const CHART_COLORS=['#8247E5','#F2A93B','#E5573F','#14A38B','#5B42F3','#4A4E69'];
+const fmtNum=v=>{const n=Number(v);if(!Number.isFinite(n))return String(v);return Number.isInteger(n)?String(n).replace(/\B(?=(\d{3})+(?!\d))/g,'.'):String(n).replace('.',',')};
 function normalizeCharts(charts){
   if(!Array.isArray(charts))return[];
   return charts.filter(c=>c&&CHART_TITLES[c.type]).map(c=>({
@@ -91,7 +95,7 @@ function renderChart(chart){
     values.forEach((v,i)=>{
       const x=40+slot*i+(slot-bw)/2,y=baseY-(v/max)*96;
       content+=`<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${(baseY-y).toFixed(1)}" rx="3" fill="${CHART_COLORS[i%CHART_COLORS.length]}"/>`;
-      content+=`<text x="${(x+bw/2).toFixed(1)}" y="${(y-5).toFixed(1)}" text-anchor="middle" font-size="9" fill="currentColor">${esc(String(chart.values[i]))}</text>`;
+      content+=`<text x="${(x+bw/2).toFixed(1)}" y="${(y-5).toFixed(1)}" text-anchor="middle" font-size="9" fill="currentColor">${esc(fmtNum(chart.values[i]))}</text>`;
       content+=`<text x="${(40+slot*i+slot/2).toFixed(1)}" y="164" text-anchor="middle" font-size="9" fill="currentColor">${esc(labels[i].slice(0,14))}</text>`;
     });
   }else if(chart.type==='line'){
@@ -107,7 +111,7 @@ function renderChart(chart){
     values.forEach((v,i)=>{
       const x=36+(count===1?164:328*i/(count-1));
       content+=`<circle cx="${x.toFixed(1)}" cy="88" r="7" fill="${CHART_COLORS[i%CHART_COLORS.length]}"/>`;
-      content+=`<text x="${x.toFixed(1)}" y="64" text-anchor="middle" font-size="10" fill="currentColor">${esc(String(chart.values[i]))}</text>`;
+      content+=`<text x="${x.toFixed(1)}" y="64" text-anchor="middle" font-size="10" fill="currentColor">${esc(fmtNum(chart.values[i]))}</text>`;
       content+=`<text x="${x.toFixed(1)}" y="116" text-anchor="middle" font-size="9" fill="currentColor">${esc(labels[i].slice(0,14))}</text>`;
     });
   }else{
@@ -125,31 +129,26 @@ function renderChart(chart){
       angle=next;
     });
     }
-    labels.forEach((label,i)=>{content+=`<text x="${12+(i%3)*130}" y="${158+Math.floor(i/3)*14}" font-size="9" fill="currentColor">${esc(label.slice(0,15))}: ${esc(String(chart.values[i]))}</text>`});
+    labels.forEach((label,i)=>{content+=`<text x="${12+(i%3)*130}" y="${158+Math.floor(i/3)*14}" font-size="9" fill="currentColor">${esc(label.slice(0,15))}: ${esc(fmtNum(chart.values[i]))}</text>`});
   }
   return`<svg class="chart-svg" viewBox="0 0 ${w} ${h}" role="img" aria-label="${esc(chart.title||CHART_TITLES[chart.type])}">${content}</svg>`;
 }
 
-const DEF=[
- {t:'Problema',q:'¿Qué le duele al cliente hoy?',items:['Las pulperías nos dejan por quiebres de stock los viernes.','El plazo de cobro de 38 días con supermercados ahoga la caja.']},
- {t:'Segmentos',q:'¿Para quién resolvemos el problema?',items:['Supermercados, pulperías, hoteles y restaurantes, y tienda en línea.']},
- {t:'Propuesta',q:'¿Por qué nos eligen a nosotros?',items:['Abastecimiento completo y puntual, con un solo proveedor.']},
- {t:'Solución',q:'¿Qué hacemos para resolverlo?',items:['Rutas fijas por zona y reposición de los productos que más rotan.']},
- {t:'Canales',q:'¿Cómo llegamos al cliente?',items:['Rutas de reparto, WhatsApp y tienda en línea.']},
- {t:'Ingresos',q:'¿De dónde viene la plata?',items:['El 64 % de las ventas viene de contratos de abastecimiento recurrentes.'],stats:[{label:'Ventas del mes',value:'₡486 M'}]},
- {t:'Costos',q:'¿En qué se va la plata?',items:['La mercadería se lleva el 78 % de las ventas; logística, personal y administración completan el gasto.'],stats:[{label:'Margen neto',value:'2,1 %'}]},
- {t:'Métricas',q:'¿Qué miramos cada mes?',items:['Pedidos que llegan completos, días de cobro y meses de caja.'],stats:[{label:'Caja disponible',value:'8,8 meses'}]},
- {t:'Ventaja',q:'¿Qué es difícil de copiar?',items:['Red de entrega propia y relaciones de años con las pulperías.']}
-];
 const IC=['M12 3 2 21h20zM12 10v5M12 18v.01','M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0','M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z','M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM8 12l3 3 5-6','M5 19a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM19 9a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM7 16c6 0 4-8 10-8','M3 17l6-6 4 4 8-8M15 7h6v6','M3 7h18v12H3zM3 7l3-3h12l3 3M16 13h2','M5 21V11M12 21V4M19 21v-7','M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z'];
 const ico=(i,w=1.7)=>`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${IC[i]}"/></svg>`;
 const N=DEF.length;
 const DEF_PH='94949b785f55f6f61a2925af5da2fe19f58f05944c8393006da1a58d2ba0ba5d';
 const AUTH_CONFIG_VERSION=1;
-const DEFAULT_COMPANY='Distribuidora La Sabana',DEFAULT_CANVAS_TITLE='Lean Canvas';
-let steps=DEF.map(s=>{const step=JSON.parse(JSON.stringify(s));if(!Array.isArray(step.stats))step.stats=[];step.charts=[];return step});
+let steps=DEF.map(s=>{const step=JSON.parse(JSON.stringify(s));if(!Array.isArray(step.stats))step.stats=[];step.charts=normalizeCharts(step.charts);return step});
 const LOCAL_PLAN='ls.leanCanvas.plan',LOCAL_PENDING_STEPS='ls.leanCanvas.pendingSteps';
 const LOCAL_SUPABASE_MIGRATION='meta/local-storage-migration-v1';
+/* Datos del informe HOMY: si la versión guardada es otra, se descartan los datos locales anteriores. */
+const LOCAL_DATA_VERSION='ls.leanCanvas.dataVersion',REMOTE_DATA_VERSION='meta/data-version';
+if(st.get(LOCAL_DATA_VERSION)!==DATA_VERSION){
+  st.set('ls.leanCanvas.plan','null');st.set('ls.leanCanvas.pendingSteps','[]');
+  st.set('ls.leanCanvas.config','null');st.set('ls.leanCanvas.configDirty','0');
+  st.set(LOCAL_DATA_VERSION,DATA_VERSION);
+}
 const readLocalArray=key=>{try{const value=JSON.parse(st.get(key)||'[]');return Array.isArray(value)?value:[]}catch(e){return[]}};
 const pendingSteps=new Set(readLocalArray(LOCAL_PENDING_STEPS).filter(i=>Number.isInteger(i)&&i>=0&&i<N));
 let hasLocalPlan=false;
@@ -539,93 +538,16 @@ $('#bc').onclick=async()=>{
 };
 
 /* ---------- PDF ---------- */
-async function loadPdf(){
-  if(window.jspdf)return window.jspdf;
-  await new Promise((res,rej)=>{const s=document.createElement('script');s.src='https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js';s.onload=res;s.onerror=rej;document.head.appendChild(s)});
-  return window.jspdf;
-}
-const L=s=>String(s).replace(/₡/g,'CRC ').replace(/[’‘]/g,"'").replace(/[“”]/g,'"').replace(/[–—]/g,'-').replace(/[^\u0000-\u00FF]/g,'');
 function pdfFilename(){
   const safe=(companyName||DEFAULT_COMPANY).trim().replace(/[<>:"\/\\|?*\u0000-\u001f]/g,'').replace(/\s+/g,'-').replace(/[. ]+$/g,'');
-  return`${safe||'Lean-Canvas'}.pdf`;
+  return`Informe-${safe||'Lean-Canvas'}.pdf`;
 }
-async function makePdf(){
-  const {jsPDF}=await loadPdf();const doc=new jsPDF({unit:'pt',format:'a4'});
-  const W=595,H=842,M=48,MW=W-2*M;let y=M;
-  const T=(txt,size,bold,color,ind=0,gap=4)=>{doc.setFont('helvetica',bold?'bold':'normal');doc.setFontSize(size);doc.setTextColor(color[0],color[1],color[2]);
-    doc.splitTextToSize(L(txt),MW-ind).forEach(l=>{if(y+size*1.35>H-M){doc.addPage();y=M}doc.text(l,M+ind,y+size);y+=size*1.35});y+=gap};
-  const drawChart=chart=>{
-    const title=chart.title||CHART_TITLES[chart.type];
-    T(title,11,true,[19,22,22],0,2);
-    const count=Math.min(chart.labels.length,chart.values.length);
-    if(!count){T('Sin etiquetas ni valores.',9,false,[92,88,102]);return}
-    const extra=chart.type==='pie'?Math.ceil(count/2)*10:0,height=112+extra;
-    if(y+height>H-M){doc.addPage();y=M}
-    const left=M+24,right=W-M-24,top=y,bottom=top+76,values=chart.values.slice(0,count).map(v=>Math.max(0,v)),max=Math.max(...values,1);
-    const color=(i,fill=true)=>{
-      const hex=CHART_COLORS[i%CHART_COLORS.length].slice(1),rgb=[0,2,4].map(pos=>parseInt(hex.slice(pos,pos+2),16));
-      if(fill)doc.setFillColor(rgb[0],rgb[1],rgb[2]);
-      doc.setDrawColor(rgb[0],rgb[1],rgb[2]);
-    };
-    doc.setFont('helvetica','normal');doc.setFontSize(7);doc.setTextColor(92,88,102);
-    if(chart.type==='bar'){
-      doc.setDrawColor(190,184,199);doc.line(left,bottom,right,bottom);
-      const slot=(right-left)/count,bw=Math.max(2,Math.min(26,slot*.58));
-      values.forEach((v,i)=>{
-        const bh=(v/max)*63,x=left+slot*i+(slot-bw)/2;
-        color(i);doc.rect(x,bottom-bh,bw,bh,'F');doc.setTextColor(92,88,102);
-        doc.text(L(String(chart.values[i])).slice(0,12),x+bw/2,bottom-bh-3,{align:'center'});
-        doc.text(L(chart.labels[i]).slice(0,12),x+bw/2,bottom+11,{align:'center'});
-      });
-    }else if(chart.type==='line'){
-      doc.setDrawColor(190,184,199);doc.line(left,bottom,right,bottom);
-      const points=values.map((v,i)=>({x:left+(count===1?(right-left)/2:(right-left)*i/(count-1)),y:bottom-(v/max)*63}));
-      for(let i=1;i<points.length;i++){
-        const a=points[i-1],b=points[i],steps=Math.max(2,Math.ceil(Math.hypot(b.x-a.x,b.y-a.y)/5));
-        color(i-1);for(let j=0;j<=steps;j++){const f=j/steps;doc.circle(a.x+(b.x-a.x)*f,a.y+(b.y-a.y)*f,.8,'F')}
-      }
-      points.forEach((p,i)=>{color(i);doc.circle(p.x,p.y,2.4,'F');doc.setTextColor(92,88,102);
-        doc.text(L(chart.labels[i]).slice(0,12),p.x,bottom+11,{align:'center'})});
-    }else if(chart.type==='timeline'){
-      const lineY=top+37;doc.setDrawColor(130,71,229);doc.setLineWidth(1.5);doc.line(left,lineY,right,lineY);
-      values.forEach((v,i)=>{
-        const x=left+(count===1?(right-left)/2:(right-left)*i/(count-1));
-        color(i);doc.circle(x,lineY,3,'F');doc.setTextColor(92,88,102);
-        doc.text(L(String(chart.values[i])).slice(0,12),x,lineY-9,{align:'center'});
-        doc.text(L(chart.labels[i]).slice(0,12),x,lineY+16,{align:'center'});
-      });
-    }else{
-      const total=values.reduce((sum,v)=>sum+v,0);
-      if(total<=0){T('Agregá un valor mayor que cero para el gráfico circular.',9,false,[92,88,102]);return}
-      const cx=M+MW/2,cy=top+39,r=31;let angle=-Math.PI/2;
-      values.forEach((v,i)=>{
-        if(v<=0)return;
-        const span=v/total*Math.PI*2,next=angle+span,n=Math.max(1,Math.ceil(span/(Math.PI/18)));
-        color(i);
-        for(let j=0;j<n;j++){
-          const a1=angle+span*j/n,a2=angle+span*(j+1)/n;
-          doc.triangle(cx,cy,cx+r*Math.cos(a1),cy+r*Math.sin(a1),cx+r*Math.cos(a2),cy+r*Math.sin(a2),'F');
-        }
-        angle=next;
-      });
-      values.forEach((v,i)=>{
-        const col=i%2,row=Math.floor(i/2),lx=M+8+col*(MW/2),ly=top+83+row*10;
-        color(i);doc.rect(lx,ly-5,5,5,'F');doc.setTextColor(92,88,102);
-        doc.text(L(`${chart.labels[i]}: ${chart.values[i]}`).slice(0,38),lx+8,ly);
-      });
-    }
-    y=top+height;
-  };
-  T(`${companyName||DEFAULT_COMPANY} - ${canvasTitle||DEFAULT_CANVAS_TITLE}`,22,true,[19,22,22],0,2);
-  T(`Preparado el ${new Date().toLocaleDateString('es-CR',{dateStyle:'long'})}`,10,false,[92,88,102],0,12);
-  steps.forEach((s,i)=>{
-    T(`${i+1}. ${s.t}`,14,true,[19,22,22],0,2);
-    (s.stats||[]).filter(m=>m.label||m.value).forEach(m=>T(`${m.value}  ${m.label}`,11,true,[19,22,22],0,2));
-    s.items.forEach(h=>T('- '+plain(h),11,false,[40,38,48],10,2));
-    (s.charts||[]).forEach(drawChart);
-    y+=8;
+function makePdf(){
+  return buildReportPdf({
+    company:companyName.trim()||DEFAULT_COMPANY,title:canvasTitle.trim()||DEFAULT_CANVAS_TITLE,
+    steps:steps.map(s=>({...s,items:s.items.map(clean)})),meta:REPORT_META,
+    simulation:getSimulationSnapshot(),logoSrc:document.querySelector('.br img')?.src
   });
-  return doc.output('blob');
 }
 $('#bp').onclick=async()=>{
   toast('Preparando el PDF…');
@@ -644,40 +566,8 @@ $('#bp').onclick=async()=>{
   catch(e){if(!(e&&e.code==='declined'))toast('No se pudo descargar el PDF.')}
 };
 
-/* Simulador de escenarios a seis meses: proyección financiera editable. */
-const simButton=document.createElement('button');
-simButton.type='button';simButton.className='hb';simButton.textContent='Simulación';simButton.setAttribute('aria-haspopup','dialog');
-$('#bp').before(simButton);
-const simDialog=document.createElement('section');
-simDialog.className='simulation';simDialog.hidden=true;simDialog.setAttribute('role','dialog');simDialog.setAttribute('aria-modal','true');simDialog.setAttribute('aria-labelledby','sim-title');
-simDialog.innerHTML=`<div class="simulation__card"><button class="simulation__close" type="button" aria-label="Cerrar simulación">×</button><p class="simulation__eyebrow">Planeación · horizonte de seis meses</p><h2 id="sim-title">¿Y si ajustamos el plan?</h2><p class="simulation__intro">Cambia los supuestos para comparar el escenario con el nivel actual. El cálculo es una proyección, no una garantía.</p><div class="simulation__fields"><label>Ventas mensuales actuales<input data-sim="sales" type="number" min="0" step="any" placeholder="Importe según informe"></label><label>Margen neto actual (%)<input data-sim="margin" type="number" step="0.1" placeholder="% según informe"></label><label>Crecimiento mensual de ventas (%)<input data-sim="growth" type="number" step="0.1" value="5"></label><label>Aumento mensual de costos (%)<input data-sim="cost" type="number" step="0.1" value="2"></label><label>Inversión inicial (opcional)<input data-sim="investment" type="number" min="0" step="any" value="0"></label><label>Horizonte<select data-sim="months"><option value="3">3 meses</option><option value="6" selected>6 meses</option><option value="12">12 meses</option></select></label></div><p class="simulation__hint">Ingresa ventas y margen del informe; el resto son supuestos que puedes cambiar.</p><div class="simulation__results" aria-live="polite"><div><span>Ventas al cierre</span><b data-result="sales">—</b></div><div><span>Utilidad neta acumulada estimada</span><b data-result="profit">—</b></div><div><span>Variación vs. escenario actual</span><b data-result="delta">—</b></div></div><p class="simulation__method">Método: ventas compuestas mes a mes; costos estimados desde el margen actual y ajustados por el supuesto indicado. No incluye impuestos, estacionalidad, deuda ni cambios de capital de trabajo.</p><button class="simulation__reset" type="button">Restablecer supuestos</button></div>`;
-document.body.append(simDialog);
-const simField=name=>simDialog.querySelector(`[data-sim="${name}"]`);
-const simFormat=value=>new Intl.NumberFormat('es-MX',{style:'currency',currency:'MXN',maximumFractionDigits:0}).format(value);
-function updateSimulation(){
-  const sales=Number(simField('sales').value),margin=Number(simField('margin').value),growth=Number(simField('growth').value)/100,costChange=Number(simField('cost').value)/100,months=Number(simField('months').value),investment=Number(simField('investment').value)||0;
-  const out=simDialog.querySelectorAll('[data-result]');
-  if(!(sales>0)||simField('margin').value===''||!Number.isFinite(margin)||margin>100||margin< -100){out.forEach(el=>el.textContent='—');return}
-  let totalProfit=0,projectedSales=sales,baselineProfit=0;
-  const baselineCosts=sales*(1-margin/100);
-  for(let month=0;month<months;month++){
-    const projectedCosts=baselineCosts*Math.pow(1+costChange,month);
-    totalProfit+=projectedSales-projectedCosts;
-    baselineProfit+=sales*margin/100;
-    projectedSales*=1+growth;
-  }
-  totalProfit-=investment;
-  out[0].textContent=simFormat(projectedSales/(1+growth));
-  out[1].textContent=simFormat(totalProfit);
-  const difference=totalProfit-baselineProfit;out[2].textContent=`${difference>=0?'+':''}${simFormat(difference)} · ${difference>=0?'sobre':'bajo'} la base`;
-  out[2].classList.toggle('is-positive',difference>=0);out[2].classList.toggle('is-negative',difference<0);
-}
-simButton.onclick=()=>{simDialog.hidden=false;document.body.classList.add('simulation-open');simField('sales').focus()};
-simDialog.querySelector('.simulation__close').onclick=()=>{simDialog.hidden=true;document.body.classList.remove('simulation-open');simButton.focus()};
-simDialog.addEventListener('click',e=>{if(e.target===simDialog){simDialog.hidden=true;document.body.classList.remove('simulation-open')}});
-simDialog.querySelectorAll('input,select').forEach(input=>input.addEventListener('input',updateSimulation));
-simDialog.querySelector('.simulation__reset').onclick=()=>{simField('sales').value='';simField('margin').value='';simField('growth').value='5';simField('cost').value='2';simField('investment').value='0';simField('months').value='6';updateSimulation()};
-simDialog.addEventListener('keydown',e=>{if(e.key==='Escape'){simDialog.hidden=true;document.body.classList.remove('simulation-open');simButton.focus()}});
+/* Simulación «¿Y si…?» con las cifras del informe. */
+initSimulation({button:$('#bs')});
 
 /* ---------- Teclado, avisos ---------- */
 let tt=null;function toast(m){const t=$('#toast');t.textContent=m;t.classList.add('show');clearTimeout(tt);tt=setTimeout(()=>t.classList.remove('show'),3800)}
@@ -690,7 +580,7 @@ addEventListener('keydown',e=>{
     else if(!$('#lock').hidden)$('#lock').hidden=true;
     else if(P.classList.contains('expanded'))$('#panel-size').click();
   }
-  else if(!typing&&$('#lock').hidden){if(e.key==='ArrowRight'){e.preventDefault();$('#next').click()}else if(e.key==='ArrowLeft'){e.preventDefault();$('#prev').click()}}
+  else if(!typing&&$('#lock').hidden&&!document.body.classList.contains('simulation-open')){if(e.key==='ArrowRight'){e.preventDefault();$('#next').click()}else if(e.key==='ArrowLeft'){e.preventDefault();$('#prev').click()}}
 });
 let rzT=null;
 function onResize(){setHH();const was=mobile;layout();measure();if(was!==mobile||!rzT)homeView();clearTimeout(rzT);rzT=setTimeout(()=>{rzT=null},50)}
@@ -720,6 +610,17 @@ async function migrateLocalStorageToSupabase(){
   }
   if(imported.length)await db.doc(LOCAL_SUPABASE_MIGRATION).set({completed,completedAt:Date.now(),imported});
 }
+/* Reemplaza una sola vez los datos compartidos por los del informe actual. */
+async function resetRemoteDataIfNeeded(){
+  const version=await db.doc(REMOTE_DATA_VERSION).get();
+  if(version.exists&&version.data()?.version===DATA_VERSION)return;
+  await Promise.all(steps.map((step,i)=>db.doc('steps/s'+i).set(stepRecord(i))));
+  await db.doc('config/plan').set(canvasConfig());
+  await db.doc(LOCAL_SUPABASE_MIGRATION).set({completed:{steps:true,config:true},completedAt:Date.now(),imported:[]});
+  pendingSteps.clear();persistPendingSteps();
+  localCanvasConfigDirty=false;st.set(LOCAL_CANVAS_CONFIG_DIRTY,'0');
+  await db.doc(REMOTE_DATA_VERSION).set({version:DATA_VERSION,appliedAt:Date.now()});
+}
 async function connect(){
   const host=window.claude;
   if(host&&typeof host.use==='function'){
@@ -728,6 +629,7 @@ async function connect(){
   db=supabaseDb;
   if(!db){setSv('');return}
   try{
+    await resetRemoteDataIfNeeded();
     await migrateLocalStorageToSupabase();
     await syncPendingSteps();
   }catch(error){showDbError(error);return}
