@@ -644,6 +644,41 @@ $('#bp').onclick=async()=>{
   catch(e){if(!(e&&e.code==='declined'))toast('No se pudo descargar el PDF.')}
 };
 
+/* Simulador de escenarios a seis meses: proyección financiera editable. */
+const simButton=document.createElement('button');
+simButton.type='button';simButton.className='hb';simButton.textContent='Simulación';simButton.setAttribute('aria-haspopup','dialog');
+$('#bp').before(simButton);
+const simDialog=document.createElement('section');
+simDialog.className='simulation';simDialog.hidden=true;simDialog.setAttribute('role','dialog');simDialog.setAttribute('aria-modal','true');simDialog.setAttribute('aria-labelledby','sim-title');
+simDialog.innerHTML=`<div class="simulation__card"><button class="simulation__close" type="button" aria-label="Cerrar simulación">×</button><p class="simulation__eyebrow">Planeación · horizonte de seis meses</p><h2 id="sim-title">¿Y si ajustamos el plan?</h2><p class="simulation__intro">Cambia los supuestos para comparar el escenario con el nivel actual. El cálculo es una proyección, no una garantía.</p><div class="simulation__fields"><label>Ventas mensuales actuales<input data-sim="sales" type="number" min="0" step="any" placeholder="Importe según informe"></label><label>Margen neto actual (%)<input data-sim="margin" type="number" step="0.1" placeholder="% según informe"></label><label>Crecimiento mensual de ventas (%)<input data-sim="growth" type="number" step="0.1" value="5"></label><label>Aumento mensual de costos (%)<input data-sim="cost" type="number" step="0.1" value="2"></label><label>Inversión inicial (opcional)<input data-sim="investment" type="number" min="0" step="any" value="0"></label><label>Horizonte<select data-sim="months"><option value="3">3 meses</option><option value="6" selected>6 meses</option><option value="12">12 meses</option></select></label></div><p class="simulation__hint">Ingresa ventas y margen del informe; el resto son supuestos que puedes cambiar.</p><div class="simulation__results" aria-live="polite"><div><span>Ventas al cierre</span><b data-result="sales">—</b></div><div><span>Utilidad neta acumulada estimada</span><b data-result="profit">—</b></div><div><span>Variación vs. escenario actual</span><b data-result="delta">—</b></div></div><p class="simulation__method">Método: ventas compuestas mes a mes; costos estimados desde el margen actual y ajustados por el supuesto indicado. No incluye impuestos, estacionalidad, deuda ni cambios de capital de trabajo.</p><button class="simulation__reset" type="button">Restablecer supuestos</button></div>`;
+document.body.append(simDialog);
+const simField=name=>simDialog.querySelector(`[data-sim="${name}"]`);
+const simFormat=value=>new Intl.NumberFormat('es-MX',{style:'currency',currency:'MXN',maximumFractionDigits:0}).format(value);
+function updateSimulation(){
+  const sales=Number(simField('sales').value),margin=Number(simField('margin').value),growth=Number(simField('growth').value)/100,costChange=Number(simField('cost').value)/100,months=Number(simField('months').value),investment=Number(simField('investment').value)||0;
+  const out=simDialog.querySelectorAll('[data-result]');
+  if(!(sales>0)||simField('margin').value===''||!Number.isFinite(margin)||margin>100||margin< -100){out.forEach(el=>el.textContent='—');return}
+  let totalProfit=0,projectedSales=sales,baselineProfit=0;
+  const baselineCosts=sales*(1-margin/100);
+  for(let month=0;month<months;month++){
+    const projectedCosts=baselineCosts*Math.pow(1+costChange,month);
+    totalProfit+=projectedSales-projectedCosts;
+    baselineProfit+=sales*margin/100;
+    projectedSales*=1+growth;
+  }
+  totalProfit-=investment;
+  out[0].textContent=simFormat(projectedSales/(1+growth));
+  out[1].textContent=simFormat(totalProfit);
+  const difference=totalProfit-baselineProfit;out[2].textContent=`${difference>=0?'+':''}${simFormat(difference)} · ${difference>=0?'sobre':'bajo'} la base`;
+  out[2].classList.toggle('is-positive',difference>=0);out[2].classList.toggle('is-negative',difference<0);
+}
+simButton.onclick=()=>{simDialog.hidden=false;document.body.classList.add('simulation-open');simField('sales').focus()};
+simDialog.querySelector('.simulation__close').onclick=()=>{simDialog.hidden=true;document.body.classList.remove('simulation-open');simButton.focus()};
+simDialog.addEventListener('click',e=>{if(e.target===simDialog){simDialog.hidden=true;document.body.classList.remove('simulation-open')}});
+simDialog.querySelectorAll('input,select').forEach(input=>input.addEventListener('input',updateSimulation));
+simDialog.querySelector('.simulation__reset').onclick=()=>{simField('sales').value='';simField('margin').value='';simField('growth').value='5';simField('cost').value='2';simField('investment').value='0';simField('months').value='6';updateSimulation()};
+simDialog.addEventListener('keydown',e=>{if(e.key==='Escape'){simDialog.hidden=true;document.body.classList.remove('simulation-open');simButton.focus()}});
+
 /* ---------- Teclado, avisos ---------- */
 let tt=null;function toast(m){const t=$('#toast');t.textContent=m;t.classList.add('show');clearTimeout(tt);tt=setTimeout(()=>t.classList.remove('show'),3800)}
 addEventListener('keydown',e=>{
