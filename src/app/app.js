@@ -1,41 +1,21 @@
-import { createClient } from '@supabase/supabase-js';
 import { DEF, DATA_VERSION, DEFAULT_COMPANY, DEFAULT_CANVAS_TITLE, REPORT_META } from './plan-data.js';
 import { buildReportPdf } from './pdf-report.js';
 import { initSimulation, getSimulationSnapshot } from './simulation.js';
-const supabaseUrl=import.meta.env.VITE_SUPABASE_URL;
-const supabaseKey=import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
-const supabase=supabaseUrl&&supabaseKey?createClient(supabaseUrl,supabaseKey):null;
-const supabaseDb=supabase?{
+const blobDb={
   doc(path){
     return{
-      async set(value){
-        const {error}=await supabase.from('strategy_plan_data').upsert({path,data:value});
-        if(error)throw error;
-      },
-      async delete(){
-        const {error}=await supabase.from('strategy_plan_data').delete().eq('path',path);
-        if(error)throw error;
-      },
-      async get(){
-        const {data,error}=await supabase.from('strategy_plan_data').select('data').eq('path',path).maybeSingle();
-        if(error)throw error;
-        return{exists:!!data,data:()=>data?.data};
-      },
+      async set(data){await requestBlobApi({method:'PUT',body:JSON.stringify({path,data})})},
+      async delete(){await requestBlobApi({method:'DELETE',body:JSON.stringify({path})})},
+      async get(){const result=await requestBlobApi({method:'GET',query:{path}});return{exists:result.exists,data:()=>result.data}},
       onSnapshot(callback,onError){
         let active=true;
         const read=async()=>{
-          const {data,error}=await supabase.from('strategy_plan_data').select('data').eq('path',path).maybeSingle();
-          if(error)throw error;
-          if(active)callback({exists:!!data,data:()=>data?.data});
+          const result=await requestBlobApi({method:'GET',query:{path}});
+          if(active)callback({exists:result.exists,data:()=>result.data});
         };
-        const channel=supabase.channel(`doc:${path}:${Math.random().toString(36).slice(2)}`)
-          .on('postgres_changes',{event:'*',schema:'public',table:'strategy_plan_data',filter:`path=eq.${path}`},()=>read().catch(error=>onError?.(error)))
-          .subscribe((status,error)=>{
-            if(status==='SUBSCRIBED')read().catch(err=>onError?.(err));
-            else if(status==='CHANNEL_ERROR'||status==='TIMED_OUT')onError?.(error||new Error(`Supabase realtime ${status.toLowerCase()}.`));
-          });
         read().catch(error=>onError?.(error));
-        return()=>{active=false;void supabase.removeChannel(channel)};
+        const timer=setInterval(()=>read().catch(error=>onError?.(error)),5000);
+        return()=>{active=false;clearInterval(timer)};
       }
     };
   },
@@ -45,25 +25,26 @@ const supabaseDb=supabase?{
       onSnapshot(callback,onError){
         let active=true;
         const read=async()=>{
-          const {data,error}=await supabase.from('strategy_plan_data').select('path,data').like('path',`${prefix}%`);
-          if(error)throw error;
+          const result=await requestBlobApi({method:'GET',query:{prefix}});
           if(active)callback({
             metadata:{fromCache:false},
-            docs:(data||[]).map(row=>({id:row.path.slice(prefix.length),data:()=>row.data}))
+            docs:result.docs.map(row=>({id:row.path.slice(prefix.length),data:()=>row.data}))
           });
         };
-        const channel=supabase.channel(`collection:${name}:${Math.random().toString(36).slice(2)}`)
-          .on('postgres_changes',{event:'*',schema:'public',table:'strategy_plan_data'},()=>read().catch(error=>onError?.(error)))
-          .subscribe((status,error)=>{
-            if(status==='SUBSCRIBED')read().catch(err=>onError?.(err));
-            else if(status==='CHANNEL_ERROR'||status==='TIMED_OUT')onError?.(error||new Error(`Supabase realtime ${status.toLowerCase()}.`));
-          });
         read().catch(error=>onError?.(error));
-        return()=>{active=false;void supabase.removeChannel(channel)};
+        const timer=setInterval(()=>read().catch(error=>onError?.(error)),5000);
+        return()=>{active=false;clearInterval(timer)};
       }
     };
   }
-}:null;
+};
+async function requestBlobApi({method,query={},body}){
+  const url=new URL('/api/data',window.location.origin);
+  Object.entries(query).forEach(([key,value])=>url.searchParams.set(key,value));
+  const response=await fetch(url,{method,headers:body?{'content-type':'application/json'}:undefined,body});
+  if(!response.ok){const error=await response.json().catch(()=>({}));throw new Error(error.error||`Blob API respondió ${response.status}.`)}
+  return response.json();
+}
 (()=>{'use strict';
 const $=s=>document.querySelector(s);
 const mem={};
@@ -141,7 +122,7 @@ const DEF_PH='94949b785f55f6f61a2925af5da2fe19f58f05944c8393006da1a58d2ba0ba5d';
 const AUTH_CONFIG_VERSION=1;
 let steps=DEF.map(s=>{const step=JSON.parse(JSON.stringify(s));if(!Array.isArray(step.stats))step.stats=[];step.charts=normalizeCharts(step.charts);return step});
 const LOCAL_PLAN='ls.leanCanvas.plan',LOCAL_PENDING_STEPS='ls.leanCanvas.pendingSteps';
-const LOCAL_SUPABASE_MIGRATION='meta/local-storage-migration-v1';
+const LOCAL_BLOB_MIGRATION='meta/local-storage-migration-v1';
 /* Datos del informe HOMY: si la versión guardada es otra, se descartan los datos locales anteriores. */
 const LOCAL_DATA_VERSION='ls.leanCanvas.dataVersion',REMOTE_DATA_VERSION='meta/data-version';
 if(st.get(LOCAL_DATA_VERSION)!==DATA_VERSION){
@@ -593,8 +574,8 @@ async function syncPendingSteps(){
     clearTimeout(tm[i]);await flush(i);
   }));
 }
-async function migrateLocalStorageToSupabase(){
-  const migration=await db.doc(LOCAL_SUPABASE_MIGRATION).get();
+async function migrateLocalStorageToBlob(){
+  const migration=await db.doc(LOCAL_BLOB_MIGRATION).get();
   const migrationData=migration.exists?migration.data()||{}:{};
   const completed={...(migrationData.completed||{})};
   const imported=[];
@@ -608,7 +589,7 @@ async function migrateLocalStorageToSupabase(){
     completed.config=true;imported.push('config');
     localCanvasConfigDirty=false;st.set(LOCAL_CANVAS_CONFIG_DIRTY,'0');
   }
-  if(imported.length)await db.doc(LOCAL_SUPABASE_MIGRATION).set({completed,completedAt:Date.now(),imported});
+  if(imported.length)await db.doc(LOCAL_BLOB_MIGRATION).set({completed,completedAt:Date.now(),imported});
 }
 /* Reemplaza una sola vez los datos compartidos por los del informe actual. */
 async function resetRemoteDataIfNeeded(){
@@ -616,7 +597,7 @@ async function resetRemoteDataIfNeeded(){
   if(version.exists&&version.data()?.version===DATA_VERSION)return;
   await Promise.all(steps.map((step,i)=>db.doc('steps/s'+i).set(stepRecord(i))));
   await db.doc('config/plan').set(canvasConfig());
-  await db.doc(LOCAL_SUPABASE_MIGRATION).set({completed:{steps:true,config:true},completedAt:Date.now(),imported:[]});
+  await db.doc(LOCAL_BLOB_MIGRATION).set({completed:{steps:true,config:true},completedAt:Date.now(),imported:[]});
   pendingSteps.clear();persistPendingSteps();
   localCanvasConfigDirty=false;st.set(LOCAL_CANVAS_CONFIG_DIRTY,'0');
   await db.doc(REMOTE_DATA_VERSION).set({version:DATA_VERSION,appliedAt:Date.now()});
@@ -626,11 +607,10 @@ async function connect(){
   if(host&&typeof host.use==='function'){
     try{dlCap=await host.use('downloads')}catch(e){dlCap=null}
   }
-  db=supabaseDb;
-  if(!db){setSv('');return}
+  db=blobDb;
   try{
     await resetRemoteDataIfNeeded();
-    await migrateLocalStorageToSupabase();
+    await migrateLocalStorageToBlob();
     await syncPendingSteps();
   }catch(error){showDbError(error);return}
   db.doc('config/plan').onSnapshot(s=>{

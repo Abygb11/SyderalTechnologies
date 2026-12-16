@@ -4,22 +4,24 @@ Aplicación Vite multipágina para explorar y editar el Lean Canvas de la empres
 
 ## Rutas
 
-- `/`: portada con la órbita grande de **Inicio**. Al seleccionarla, abre el mapa.
+- `/`: portada.
 - `/inicio/`: mapa orbital con los nueve pasos del plan.
+- `/api/data`: API de lectura y escritura para los datos del plan en Vercel Blob.
 
-## Estructura
+## Almacenamiento en Vercel
 
-- `index.html`: portada.
-- `inicio/index.html`: página del mapa.
-- `src/home/InicioPage.js`: interacción de la portada.
-- `src/navigation/RouteController.js`: navegación entre rutas.
-- `src/app/app.js` y `src/app/app.css`: comportamiento y estilos del mapa.
+La app guarda cada registro del plan como un archivo JSON en Vercel Blob. La ruta `api/data.ts` usa el SDK oficial `@vercel/blob`; las funciones `/api` se despliegan junto al sitio en Vercel. Los cambios de otras sesiones se detectan mediante sondeo periódico.
 
-La portada y el mapa son entradas separadas de Vite. La navegación del inicio y el controlador de rutas están encapsulados en clases independientes.
+1. Crea un Blob store desde **Storage** en tu proyecto de Vercel.
+2. Añade `BLOB_READ_WRITE_TOKEN` a las variables de entorno del proyecto para los entornos que uses.
+3. Despliega el proyecto en Vercel. Para desarrollo local, vincula el proyecto con `vercel link` y ejecuta `vercel env pull .env.local`.
+
+La API requiere que el proyecto se sirva desde Vercel (o desde `vercel dev` local), porque el servidor de desarrollo de Vite por sí solo no ejecuta `api/data.ts`.
 
 ## Desarrollo
 
 ```sh
+npm install
 npm run dev
 ```
 
