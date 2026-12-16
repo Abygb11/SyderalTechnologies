@@ -124,11 +124,8 @@ body {
   gap: 0.55rem;
   border: 1px solid rgba(252, 248, 255, 0.26);
   border-radius: 50%;
-  background:
-    radial-gradient(circle at 34% 26%, rgba(255, 255, 255, 0.2), transparent 34%),
-    linear-gradient(145deg, #392364, #181522 70%);
+  background: #392364;
   box-shadow:
-    inset -14px -18px 34px rgba(5, 5, 12, 0.5),
     0 0 64px rgba(130, 71, 229, 0.42),
     0 26px 70px rgba(0, 0, 0, 0.4);
   transition:
@@ -151,7 +148,6 @@ body {
 
 .home-orbit:hover .home-orbit__core {
   box-shadow:
-    inset -14px -18px 34px rgba(5, 5, 12, 0.5),
     0 0 88px rgba(130, 71, 229, 0.66),
     0 26px 70px rgba(0, 0, 0, 0.4);
 }
